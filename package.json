@@ -1,0 +1,12 @@
+{
+  "name": "playwright-ai-testing-showcase",
+  "private": true,
+  "scripts": {
+    "app:start": "cd demo-app && node server.js",
+    "app:docker": "cd demo-app && docker build -t demo-app . && docker run -p 3000:3000 demo-app",
+    "test:ts": "npx playwright test --config=typescript/playwright.config.ts",
+    "test:py": "cd python && pytest",
+    "test:all": "npm run test:ts && npm run test:py",
+    "lint": "npx eslint typescript/"
+  }
+}

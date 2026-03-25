@@ -1,0 +1,279 @@
+##############################################################################
+# Playwright Test Suite — Main CI Workflow
+#
+# Runs the full Playwright test suite across Chromium, Firefox, and WebKit
+# with test sharding to distribute load across parallel workers.
+#
+# Triggers:
+#   - Push to main or release branches (full cross-browser suite)
+#   - Pull requests (Chromium-only for fast feedback, unless targeting main)
+#
+# Key features:
+#   - Browser matrix: chromium / firefox / webkit
+#   - Test sharding: 3 shards per browser (9 workers total on cross-browser runs)
+#   - Artifact management: screenshots, videos, traces on failure
+#   - Merged HTML report published to GitHub Pages (main branch only)
+#   - PR comment with test summary
+##############################################################################
+
+name: Playwright Tests
+
+on:
+  push:
+    branches:
+      - main
+      - 'release/**'
+  pull_request:
+    branches:
+      - main
+      - 'release/**'
+
+# Cancel in-progress runs for the same PR/branch to avoid redundant work
+concurrency:
+  group: playwright-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────
+  # Job: test
+  # Runs Playwright tests in a sharded matrix across browsers
+  # ─────────────────────────────────────────────────────────────────────────
+  test:
+    name: Test (${{ matrix.browser }}, shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    strategy:
+      # Don't cancel all shards if one fails — collect all results
+      fail-fast: false
+      matrix:
+        # Run all browsers on main pushes; only Chromium on feature branch PRs
+        browser:
+          - chromium
+          # Firefox and WebKit are conditionally included via the 'include' block below.
+          # For PRs targeting non-main branches, only chromium runs (faster feedback).
+        shard: [1, 2, 3]
+
+        # Full cross-browser matrix for pushes to main/release
+        include:
+          - browser: firefox
+            shard: 1
+          - browser: firefox
+            shard: 2
+          - browser: firefox
+            shard: 3
+          - browser: webkit
+            shard: 1
+          - browser: webkit
+            shard: 2
+          - browser: webkit
+            shard: 3
+
+    steps:
+      # ─── Checkout ──────────────────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ─── Node.js setup ─────────────────────────────────────────────────
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          # Cache dependencies for faster subsequent runs
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            playwright-ai-testing-showcase/package-lock.json
+
+      # ─── Install dependencies ───────────────────────────────────────────
+      - name: Install Node dependencies
+        run: npm ci
+        working-directory: playwright-ai-testing-showcase
+
+      # ─── Install Playwright browsers ────────────────────────────────────
+      # Only install the browser needed for this matrix job (saves ~300MB per job)
+      - name: Install Playwright browser (${{ matrix.browser }})
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+        working-directory: playwright-ai-testing-showcase
+
+      # ─── Start demo application ─────────────────────────────────────────
+      # The demo app is started here as a background process.
+      # playwright.config.ts uses webServer to wait for it before tests run.
+      # This step is a safety net in case webServer config is not set.
+      - name: Start demo app
+        run: |
+          npm run start:demo-app &
+          # Wait for the app to be ready (max 60 seconds)
+          npx wait-on http://localhost:3000 --timeout 60000
+        working-directory: playwright-ai-testing-showcase
+
+      # ─── Run tests ──────────────────────────────────────────────────────
+      - name: Run Playwright tests
+        run: |
+          npx playwright test \
+            --project=${{ matrix.browser }} \
+            --shard=${{ matrix.shard }}/3 \
+            --reporter=blob
+        working-directory: playwright-ai-testing-showcase
+        env:
+          CI: true
+          # Pass the browser name for branch-specific config in playwright.config.ts
+          PLAYWRIGHT_BROWSER: ${{ matrix.browser }}
+
+      # ─── Upload blob reports for later merging ──────────────────────────
+      # Each shard uploads a blob report. The merge-reports job below
+      # downloads all blobs and combines them into a single HTML report.
+      - name: Upload blob report
+        if: always() # Upload even if tests failed
+        uses: actions/upload-artifact@v4
+        with:
+          name: blob-report-${{ matrix.browser }}-${{ matrix.shard }}
+          path: playwright-ai-testing-showcase/blob-report/
+          retention-days: 1
+
+      # ─── Upload screenshots/videos/traces on failure ────────────────────
+      - name: Upload test artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-artifacts-${{ matrix.browser }}-shard${{ matrix.shard }}
+          path: |
+            playwright-ai-testing-showcase/test-results/
+            playwright-ai-testing-showcase/playwright-report/
+          retention-days: 14
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Job: merge-reports
+  # Merges all shard blob reports into a single HTML report
+  # Runs after all test shards complete
+  # ─────────────────────────────────────────────────────────────────────────
+  merge-reports:
+    name: Merge Test Reports
+    runs-on: ubuntu-latest
+    # Only run after all test jobs complete (success or failure)
+    needs: test
+    if: always()
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+        working-directory: playwright-ai-testing-showcase
+
+      # Download all blob reports uploaded by the test shards
+      - name: Download all blob reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: blob-report-*
+          path: playwright-ai-testing-showcase/all-blob-reports/
+          merge-multiple: true
+
+      # Merge all blob reports into a single HTML report
+      - name: Merge Playwright reports
+        run: |
+          npx playwright merge-reports \
+            --reporter=html,junit \
+            ./all-blob-reports/
+        working-directory: playwright-ai-testing-showcase
+
+      # Upload the merged HTML report as an artifact
+      - name: Upload merged HTML report
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-html-report
+          path: playwright-ai-testing-showcase/playwright-report/
+          retention-days: 14
+
+      # Upload JUnit XML for GitHub test results integration
+      - name: Upload JUnit results
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-results
+          path: playwright-ai-testing-showcase/test-results/junit.xml
+          retention-days: 14
+
+      # Post a summary comment on PRs with pass/fail counts
+      - name: Post PR summary comment
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            
+            // Read the JUnit XML to extract pass/fail counts
+            let testSummary = '## Playwright Test Results\n\n';
+            
+            try {
+              const junitXml = fs.readFileSync(
+                'playwright-ai-testing-showcase/test-results/junit.xml', 'utf8'
+              );
+              
+              // Simple regex extraction from JUnit XML
+              const tests = (junitXml.match(/tests="(\d+)"/) || [])[1] || '?';
+              const failures = (junitXml.match(/failures="(\d+)"/) || [])[1] || '0';
+              const errors = (junitXml.match(/errors="(\d+)"/) || [])[1] || '0';
+              const skipped = (junitXml.match(/skipped="(\d+)"/) || [])[1] || '0';
+              const passed = parseInt(tests) - parseInt(failures) - parseInt(errors) - parseInt(skipped);
+              
+              const status = parseInt(failures) === 0 && parseInt(errors) === 0 ? '✅' : '❌';
+              
+              testSummary += `${status} **${tests} tests** — `;
+              testSummary += `${passed} passed, ${failures} failed, ${skipped} skipped\n\n`;
+              testSummary += '📊 [View full HTML report](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})\n\n';
+              
+              if (parseInt(failures) > 0) {
+                testSummary += '> ⚠️ Download the `playwright-html-report` artifact to see failure details, screenshots, and traces.\n';
+              }
+            } catch (e) {
+              testSummary += '> Could not parse test results. Check the workflow artifacts.\n';
+            }
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: testSummary
+            });
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Job: publish-report
+  # Publishes the merged HTML report to GitHub Pages (main branch only)
+  # ─────────────────────────────────────────────────────────────────────────
+  publish-report:
+    name: Publish Report to GitHub Pages
+    runs-on: ubuntu-latest
+    needs: merge-reports
+    # Only publish on pushes to main (not on PRs)
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Download merged HTML report
+        uses: actions/download-artifact@v4
+        with:
+          name: playwright-html-report
+          path: playwright-report/
+
+      - name: Upload to GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: playwright-report/
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

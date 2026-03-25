@@ -1,0 +1,86 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "playwright-ai-testing-showcase-python"
+version = "0.1.0"
+description = "Python/pytest-playwright tests for the AI Testing Showcase"
+requires-python = ">=3.11"
+dependencies = [
+    "playwright>=1.43.0",
+    "pytest>=8.1.0",
+    "pytest-playwright>=0.5.0",
+    "pytest-html>=4.1.0",
+    "pytest-xdist>=3.5.0",
+    "pytest-asyncio>=0.23.0",
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "black>=24.3.0",
+    "ruff>=0.4.0",
+    "mypy>=1.9.0",
+]
+
+# ── pytest configuration ────────────────────────────────────────────────────
+
+[tool.pytest.ini_options]
+# Default options passed to pytest
+addopts = [
+    "--verbose",
+    "--tb=short",
+    "--html=../playwright-report/python-report.html",
+    "--self-contained-html",
+]
+
+# Test discovery
+testpaths = ["tests"]
+python_files = ["test_*.py", "*_test.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+
+# Asyncio mode for async tests
+asyncio_mode = "auto"
+
+# Custom markers — register here to avoid PytestUnknownMarkWarning
+markers = [
+    "smoke: fast sanity-check tests that run on every commit",
+    "regression: full regression suite",
+    "auth: tests covering authentication flows",
+    "api: tests targeting REST API endpoints directly",
+    "ui: tests exercising the browser UI",
+    "admin: tests that require admin credentials",
+    "readonly: tests that use the read-only user role",
+    "mobile: tests run at mobile viewport dimensions",
+    "accessibility: axe-core / ARIA accessibility checks",
+    "visual: screenshot-based visual regression tests",
+    "slow: tests expected to run longer than 10 s",
+]
+
+# Base URL (override with --base-url flag or BASE_URL env var)
+base_url = "http://localhost:3000"
+
+# ── Ruff (linting) ──────────────────────────────────────────────────────────
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4"]
+ignore = ["E501"]
+
+# ── Black (formatting) ──────────────────────────────────────────────────────
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+# ── Mypy (type checking) ────────────────────────────────────────────────────
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true
